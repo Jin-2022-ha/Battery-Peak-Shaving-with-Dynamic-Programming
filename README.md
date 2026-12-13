@@ -177,3 +177,9 @@ It runs in about 4 minutes and writes the plots and a table of monthly peaks to 
   prices: A review of state-of-the-art algorithms, best practices and an open-access benchmark*,
   Applied Energy 293. [github.com/jeslago/epftoolbox](https://github.com/jeslago/epftoolbox)
   (Apache-2.0). `get_data.sh` downloads the file from the original repository.
+
+## References
+
+1. D. P. Bertsekas, *Dynamic Programming and Optimal Control*, Vol. I, 4th ed. Athena Scientific, 2017 (Chapters 1 and 4).
+2. A. Sharifi Kolarijani and P. Mohajerin Esfahani, *Dynamic Programming and Stochastic Control (SC42110)*, lecture notes, Delft Center for Systems and Control, TU Delft, version 2024.05.23.
+3. R. Bellman, *Dynamic Programming*. Princeton University Press, 1957.
