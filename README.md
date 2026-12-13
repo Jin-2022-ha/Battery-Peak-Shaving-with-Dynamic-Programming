@@ -155,6 +155,9 @@ comparison, replace `y[t]` with the hour's updated forecast in the `Threshold ru
 section 6: `m, _ = update(mean, param_var, noise, phi, t, last_err)` and
 `rule_action(m[0], ...)`.
 
+## Follow-up problem
+The DP plans only until midnight, while the peak charge is billed on the month's highest import. It does not reflect the reality.
+
 ## How to run
 
 ```bash
