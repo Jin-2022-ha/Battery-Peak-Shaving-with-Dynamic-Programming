@@ -121,9 +121,7 @@ Cost over 309 days (26 Jan – 30 Nov 2015, illustrative tariff). In the main co
 threshold rule and the stochastic DP have **the same information**: they decide at the start of
 each hour, using the same Bayesian forecast (updated with the latest meter reading). Only the
 decision method differs. Two reference controllers show the value of more information: the
-same rule reacting to the **live meter** (it sees the actual load of the current hour), and a
-DP with **perfect foresight** (it knows the whole day's actual load in advance, which no real
-controller can).
+same rule reacting to the **live meter** (it sees the actual load of the current hour).
 
 | EUR | Rule (forecast) | Stochastic DP | Rule (live meter) |
 |---|---|---|---|
