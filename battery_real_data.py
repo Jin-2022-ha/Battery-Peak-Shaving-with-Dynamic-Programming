@@ -3,13 +3,8 @@ Battery control for a real office building: rule-based vs stochastic DP with a B
 re-planned every hour with a forecast updated on the latest measurement.
 Data: Building Data Genome Project, 'Office_Shawnette' (UK), hourly meter data Dec 2014 - Nov 2015.
 Prices: real hourly Belgian EPEX day-ahead prices 2015 (epftoolbox benchmark, github.com/jeslago/epftoolbox).
-Usage: python3 battery_real_data.py <path to the-building-data-genome-project> <epftoolbox BE csv>
+Usage: python3 battery_real_data.py 
 
-Energy basics used throughout:
-  - kW is POWER (a rate), kWh is ENERGY (an amount). 1 kW for 1 hour = 1 kWh.
-  - With hourly steps, "X kWh in this hour" equals "X kW on average during this hour", so the code
-    uses the same numbers for both. Real meters often bill peaks on 15-minute averages instead.
-  - "Import" = electricity taken from the grid through the building's connection.
 """
 import sys
 import numpy as np
@@ -28,61 +23,40 @@ ADDER = 0.09
 # price: its supplier adds a margin, and there are energy taxes and per-kWh grid fees.
 # (VAT is left out: businesses can usually reclaim it.)
 
-PEAK_PRICE = 7.0
-# EUR per kW of the month's highest import ("capacity tariff" / "kW max").
-# Grid operators size cables and transformers for the highest load, not the average,
-# so many tariffs for business customers (e.g. in the Netherlands and Flanders) charge
-# for the monthly peak. One bad hour sets the price for the whole month.
-# Calibrated so peak charges are about 12% of the no-battery bill.
+PEAK_PRICE = 7.0 # EUR per kW of the month's highest import ("capacity tariff" / "kW max").
 
 CONTRACT, OVERRUN = 120, 1.0
 # CONTRACT: the connection capacity (kW) agreed with the grid operator ("contracted transport
-# capacity"). OVERRUN: EUR per kWh imported above it. Exceeding the contract can bring
-# extra charges or a forced, more expensive contract; in congested grids (common in the
-# Netherlands now) a larger contract may not even be available.
+# capacity")
 
 WEAR = 0.025
-# EUR per kWh going in or out of the battery. Lithium-ion batteries lose capacity with each
-# charge/discharge cycle. Rough estimate: pack ~300 EUR/kWh, ~6000 full cycles (typical for LFP,
-# the chemistry used in most stationary batteries) -> 300 / (2 * 6000) = 0.025 EUR per kWh
-# throughput. Not modelled: ageing over time even when idle ("calendar ageing"), and extra
-# wear from very deep or very fast cycles.
+# Lithium-ion batteries rough estimate: pack ~300 EUR/kWh, ~6000 full cycles
 
-CARBON = 0.0005
-# EUR per kWh of throughput for the CO2 emitted when the battery was MADE ("embodied carbon",
-# ~62 kg CO2 per kWh of LFP capacity, spread over its cycles: ~5 g per kWh, at EUR 100 per tonne).
 
 CAP, PMAX, STEP = 100, 50, 5
-# CAP:  energy capacity in kWh = how much the battery can store (here: usable capacity, 0-100%).
+# CAP:  energy capacity in kWh = how much the battery can store 
 # PMAX: power rating in kW = how fast it can charge or discharge, limited by the inverter.
-#       CAP/PMAX = 2 hours to go from empty to full (a "2-hour battery", or 0.5C).
-#       A 100 kWh / 50 kW battery for an office with a ~130 kW winter peak can shave ~50 kW
-#       for up to 2 hours.
+#       CAP/PMAX = 2 hours to go from empty to full.
 # STEP: discretisation in kWh / kW, needed for the DP grid (not a physical property).
 # Not modelled: round-trip losses (real batteries return ~85-95% of the energy put in).
 
 S = np.arange(0, CAP + 1, STEP)       # battery state of charge (kWh stored)
-U = np.arange(-PMAX, PMAX + 1, STEP)  # action: + charge (extra import), - discharge (covers load)
-W = np.arange(0, 181, STEP)           # building load (kW): what the office consumes, the disturbance
-P = np.arange(0, 231, STEP)           # highest import so far this month (kW), drives the peak charge
+U = np.arange(-PMAX, PMAX + 1, STEP)  # action: + charge, - discharge
+W = np.arange(0, 181, STEP)           # building load (kW)
+P = np.arange(0, 231, STEP)           # highest import so far this month (kW)
 
 # ---------------- 2. Data ----------------
-# Hourly whole-building electricity use of a real UK office (metered energy per hour).
+# Hourly whole-building electricity use of a real UK office.
 load = pd.read_csv(f"{DATA}/data/processed/temp_open_utc_complete.csv", index_col=0,
                    parse_dates=True, usecols=["timestamp", "Office_Shawnette"]).iloc[:, 0]
-# Meters log in UTC; office behaviour follows local time (people arrive at 08:00 local,
-# including summer time), so convert to local time.
 load = load.dropna().tz_convert("Europe/London").tz_localize(None)
 load = load[~load.index.duplicated()].asfreq("h").interpolate()
 
-# Outdoor temperature: offices use more electricity for heating when cold (heat pumps, electric
-# heaters, pumps and fans) and for cooling when warm (air conditioning).
 w = pd.read_csv(f"{DATA}/data/external/weather/weather6.csv", usecols=["timestamp", "TemperatureC"])
 w = w[w.TemperatureC.between(-40, 50)]                                    # drop sensor errors
 temp = w.set_index(pd.to_datetime(w.timestamp)).TemperatureC.resample("h").mean()
 temp = temp.reindex(load.index).interpolate().bfill().ffill()
 
-# Public holidays: the office is mostly empty, so the load looks like a Sunday.
 HOLIDAYS = pd.to_datetime(["2014-12-25", "2014-12-26", "2015-01-01", "2015-04-03",
                            "2015-04-06", "2015-05-04", "2015-05-25", "2015-08-31"])
 df = pd.DataFrame({"y": load, "temp": temp})
