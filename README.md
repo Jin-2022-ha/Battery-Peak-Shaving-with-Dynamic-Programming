@@ -157,6 +157,8 @@ section 6: `m, _ = update(mean, param_var, noise, phi, t, last_err)` and
 
 ## Follow-up problem
 The DP plans only until midnight, while the peak charge is billed on the month's highest import. It does not reflect the reality.
+Stochastic Control Frame takes advantage of probablistic information of the uncertainty/disturbance, but current Bayesian model does not have significant advantage compared to live meter.
+
 
 ## How to run
 
