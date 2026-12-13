@@ -125,13 +125,13 @@ same rule reacting to the **live meter** (it sees the actual load of the current
 DP with **perfect foresight** (it knows the whole day's actual load in advance, which no real
 controller can).
 
-| EUR | Rule (forecast) | Stochastic DP | Rule (live meter) | DP (perfect foresight) |
-|---|---|---|---|---|
-| Energy | 63,003 | 62,504 | 62,955 | 62,623 |
-| Peak charge | 8,477 | 7,938 | 7,854 | 7,469 |
-| Overrun | 250 | 21 | 66 | 59 |
-| Wear | 138 | 855 | 350 | 539 |
-| **Total** | **71,868** | **71,318** | **71,225** | **70,691** |
+| EUR | Rule (forecast) | Stochastic DP | Rule (live meter) |
+|---|---|---|---|
+| Energy | 63,003 | 62,504 | 62,955 |
+| Peak charge | 8,477 | 7,938 | 7,854 |
+| Overrun | 250 | 21 | 66 |
+| Wear | 138 | 855 | 350 |
+| **Total** | **71,868** | **71,318** | **71,225** |
 
 With the same information, the stochastic DP is **€550 cheaper** than the rule. The rule holds
 the import at a threshold based on the forecast *mean*, so when the actual load comes in
@@ -141,10 +141,6 @@ reserve for a possible higher load, and it weighs prices, the risk of a new peak
 wear together. It cycles the battery more, but the lower peak and overrun costs more than pay
 for the extra wear.
 
-So the ranking tells a clear story:
-- **Information about the current hour** (live meter) is worth about €640.
-- **A smarter decision method** with the same information (stochastic DP vs rule) is worth about €550.
-- **Perfect knowledge of the rest of the day** would be worth about €530 more.
 
 ### Power over time
 
