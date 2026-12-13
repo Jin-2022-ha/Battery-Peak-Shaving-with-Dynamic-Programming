@@ -19,6 +19,8 @@ dynamic programming (DP)**.
 
 ## Theory: stochastic optimal control and dynamic programming
 
+The formulation and notation below follow the TU Delft course notes on dynamic programming and stochastic control [2], which are based on Bertsekas [1]. The backward induction rests on Bellman's principle of optimality [3].
+
 **Stochastic optimal control problem.** A Markov decision process with planning horizon
 $T \in \mathbb{N}$, state space $\mathbb{X}$, action space $\mathbb{U}$, and dynamics
 
@@ -115,50 +117,47 @@ The comparison is against a rule commonly used for battery peak shaving:
 
 ### Cost comparison
 
-Cost over 309 days (26 Jan – 30 Nov 2015, illustrative tariff). In the main comparison, both
-controllers have **the same information**: they decide at the start of each hour, using the
-same Bayesian forecast (updated with the latest meter reading). Only the decision method
-differs.
+Cost over 309 days (26 Jan – 30 Nov 2015, illustrative tariff). In the main comparison, the
+threshold rule and the stochastic DP have **the same information**: they decide at the start of
+each hour, using the same Bayesian forecast (updated with the latest meter reading). Only the
+decision method differs. Two reference controllers show the value of more information: the
+same rule reacting to the **live meter** (it sees the actual load of the current hour), and a
+DP with **perfect foresight** (it knows the whole day's actual load in advance, which no real
+controller can).
 
-| EUR | Threshold rule (forecast) | Stochastic DP | DP − rule |
-|---|---|---|---|
-| Energy | 63,003 | 62,504 | −499 |
-| Peak charge | 8,477 | 7,938 | −539 |
-| Overrun | 250 | 21 | −229 |
-| Wear | 138 | 855 | +717 |
-| **Total** | **71,868** | **71,318** | **−550** |
+| EUR | Rule (forecast) | Stochastic DP | Rule (live meter) | DP (perfect foresight) |
+|---|---|---|---|---|
+| Energy | 63,003 | 62,504 | 62,955 | 62,623 |
+| Peak charge | 8,477 | 7,938 | 7,854 | 7,469 |
+| Overrun | 250 | 21 | 66 | 59 |
+| Wear | 138 | 855 | 350 | 539 |
+| **Total** | **71,868** | **71,318** | **71,225** | **70,691** |
 
-The stochastic DP is **€550 cheaper**. The rule holds the import at a threshold based on the
-forecast *mean*, so when the actual load comes in higher than forecast, the import goes
-above the threshold. That's where its extra peak and overrun costs come from. The DP plans with
-the full forecast distribution: it keeps charge in reserve for a possible higher load, and it
-weighs prices, the risk of a new peak, and battery wear together. It cycles the battery more,
-but the lower peak and overrun costs more than pay for the extra wear.
+With the same information, the stochastic DP is **€550 cheaper** than the rule. The rule holds
+the import at a threshold based on the forecast *mean*, so when the actual load comes in
+higher than forecast, the import goes above the threshold. That's where its extra peak and
+overrun costs come from. The DP plans with the full forecast distribution: it keeps charge in
+reserve for a possible higher load, and it weighs prices, the risk of a new peak, and battery
+wear together. It cycles the battery more, but the lower peak and overrun costs more than pay
+for the extra wear.
 
-In practice, battery controllers react to the live meter within seconds. When the threshold
-rule reacts to the actual load within the hour (€71,225 in total), it is €94 cheaper than the
-hourly DP: an information advantage, not a better method. This points to the natural next
-step: the stochastic DP sets the plan every hour, and a fast threshold layer follows the
-meter in between.
+So the ranking tells a clear story:
+- **Information about the current hour** (live meter) is worth about €640.
+- **A smarter decision method** with the same information (stochastic DP vs rule) is worth about €550.
+- **Perfect knowledge of the rest of the day** would be worth about €530 more.
 
 ### Power over time
 
 ![Power over time](figures/week_profile.png)
 
-The week with the highest building load (peak 135 kW), shown for the live-meter version of
-the threshold rule, which is what the script runs. The rule refills the battery in the
-evening and at night, while the stochastic DP charges in the early morning, just ahead of the
-working day. The DP's highest import that week was 124 kW, against 130 kW for the rule.
-
-The script runs the live-meter version of the rule. To reproduce the same-information
-comparison, replace `y[t]` with the hour's updated forecast in the `Threshold rule` branch of
-section 6: `m, _ = update(mean, param_var, noise, phi, t, last_err)` and
-`rule_action(m[0], ...)`.
+The week with the highest building load (peak 135 kW), for the two controllers of the main
+comparison. The rule refills the battery in the evening and at night, while the stochastic DP
+charges in the early morning, just ahead of the working day. The DP's highest import that week
+was 124 kW, against 132 kW for the rule.
 
 ## Follow-up problem
-1. The DP plans only until midnight, while the peak charge is billed on the month's highest import. It does not reflect the reality.
-2. Stochastic Control Frame takes advantage of probablistic information of the uncertainty/disturbance, but current Bayesian model does not have significant advantage compared to live meter.
 
+The DP plans only until midnight, while the peak charge is billed on the month's highest import; a coarse monthly DP that provides the terminal cost for the hourly DP is the next step.
 
 ## How to run
 

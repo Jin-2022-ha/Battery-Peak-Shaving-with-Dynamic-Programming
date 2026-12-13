@@ -1,6 +1,7 @@
 """
 Tests the stochastic optimal control framework, solved by dynamic programming (backward induction),
-against an adaptive peak-shaving threshold rule, for a battery at a real office building.
+against an adaptive peak-shaving threshold rule (same information), plus two reference controllers
+(the rule with live meter, and a DP with perfect foresight), for a battery at a real office building.
 The building's electricity demand is uncertain and is modelled probabilistically (Bayesian TOWT
 regression, updated every hour); the day-ahead electricity prices are known in advance.
 
@@ -161,7 +162,13 @@ def rule_action(load_now, s, p, thr_day, t, price):
 # ---------------- 6. Roll through the year, hour by hour, on the real load ----------------
 TRAIN_DAYS = 56                                   # learn from the last 8 weeks: long enough for
                                                   # weekly patterns, short enough to follow seasons
-CTRLS = ["Threshold rule", "Stochastic DP"]
+# Four controllers, from least to most information:
+#   Rule (forecast)        : threshold rule, decides at the start of each hour from the forecast
+#   Stochastic DP          : same information, decides with the stochastic DP
+#   Rule (live meter)      : threshold rule that also sees the actual load of the current hour
+#   DP (perfect foresight) : knows the whole day's actual load in advance (unreachable benchmark)
+CTRLS = ["Rule (forecast)", "Stochastic DP", "Rule (live meter)", "DP (perfect foresight)"]
+PLOT = ["Rule (forecast)", "Stochastic DP"]       # the main, same-information comparison
 days = [d for d in df.date.unique()[TRAIN_DAYS:]
         if (df.date == d).sum() == 24 and df.price[df.date == d].notna().all()]
 # The bill, split into its parts (all in EUR):
@@ -176,6 +183,8 @@ for d in days:
     train = df[(df.date < d) & (df.date >= d - pd.Timedelta(days=TRAIN_DAYS))]
     mean, param_var, noise, phi = forecast(train, day)
     thr_day = daily_threshold(mean)               # rule: today's threshold from the forecast mean
+    true_load = np.eye(len(W))[np.clip(np.round(y / STEP).astype(int), 0, len(W) - 1)]
+    foresight_policy = solve_day(true_load, price, price.min())   # knows today's real load
 
     for c in CTRLS:
         st = state[c]
@@ -187,11 +196,16 @@ for d in days:
         for c in CTRLS:
             st, b = state[c], bill[c]
             s, p = st["s"], st["p"]
-            if c == "Threshold rule":                # reacts to the live meter (actual load this hour)
+            if c == "Rule (forecast)":            # this hour's updated forecast
+                m, _ = update(mean, param_var, noise, phi, t, last_err)
+                u = rule_action(m[0], s, p, thr_day, t, price)
+            elif c == "Rule (live meter)":        # the actual load of this hour
                 u = rule_action(y[t], s, p, thr_day, t, price)
-            else:                                 # update the forecast with what we just saw, re-solve
+            elif c == "Stochastic DP":            # update the forecast with what we just saw, re-solve
                 m, sd = update(mean, param_var, noise, phi, t, last_err)
                 u = U[solve_day(to_bins(m, sd), price[t:], price.min())[0, s // STEP, int(p) // STEP]]
+            else:                                 # perfect foresight
+                u = U[foresight_policy[t, s // STEP, int(p) // STEP]]
             s2 = int(np.clip(s + u, 0, CAP))      # battery limits: can't go below empty or above full
             imp = max(0.0, y[t] + s2 - s)         # what the meter at the grid connection sees
             b["energy"] += price[t] * imp
@@ -207,13 +221,14 @@ for c in CTRLS:
 
 # ---------------- 7. Report ----------------
 print(f"{len(days)} days, {days[0].date()} to {days[-1].date()}; error persistence phi ~ {phi:.2f}\n")
-print(f"{'EUR':<16}{'energy':>9}{'peak':>8}{'overrun':>9}{'wear':>7}{'total':>9}{'peak share':>12}")
+print(f"{'EUR':<24}{'energy':>9}{'peak':>8}{'overrun':>9}{'wear':>7}{'total':>9}{'peak share':>12}")
+total = {c: sum(b.values()) for c, b in bill.items()}
 for c, b in bill.items():
-    tot = sum(b.values())
-    print(f"{c:<16}{b['energy']:9.0f}{b['peak']:8.0f}{b['overrun']:9.0f}{b['wear']:7.0f}"
-          f"{tot:9.0f}{b['peak'] / tot:11.1%}")
-diff = sum(bill["Threshold rule"].values()) - sum(bill["Stochastic DP"].values())
-print(f"\nThreshold rule minus Stochastic DP: EUR {diff:.0f}")
+    print(f"{c:<24}{b['energy']:9.0f}{b['peak']:8.0f}{b['overrun']:9.0f}{b['wear']:7.0f}"
+          f"{total[c]:9.0f}{b['peak'] / total[c]:11.1%}")
+print(f"\nSmarter decisions, same information (rule - DP):        EUR {total['Rule (forecast)'] - total['Stochastic DP']:.0f}")
+print(f"Information about the current hour (forecast - live):  EUR {total['Rule (forecast)'] - total['Rule (live meter)']:.0f}")
+print(f"Perfect knowledge of the day (live rule - foresight):  EUR {total['Rule (live meter)'] - total['DP (perfect foresight)']:.0f}")
 
 # ---------------- 8. Plots (saved to figures/) ----------------
 import matplotlib
@@ -221,13 +236,13 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 os.makedirs("figures", exist_ok=True)
-COLORS = {"Threshold rule": "#f47230", "Stochastic DP": "#257de0"}
+COLORS = {"Rule (forecast)": "#f47230", "Stochastic DP": "#257de0"}
 LOAD_GRAY, INK, INK2, GRID = "#9c9c9c", "#1f1f1f", "#6b6b6b", "#e7e7e7"
 plt.rcParams.update({"font.size": 10, "axes.edgecolor": GRID, "axes.labelcolor": INK2,
                      "xtick.color": INK2, "ytick.color": INK2, "axes.spines.top": False,
                      "axes.spines.right": False, "axes.grid": True, "grid.color": GRID,
                      "grid.linewidth": 0.6})
-series = {c: pd.DataFrame(log[c]).set_index("time") for c in CTRLS}
+series = {c: pd.DataFrame(log[c]).set_index("time") for c in PLOT}
 building = series["Stochastic DP"].load
 
 # Figure 1: power over time in the week with the highest building load
@@ -238,7 +253,7 @@ fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(10, 6.2), sharex=True,
                                gridspec_kw=dict(height_ratios=[3, 2], hspace=0.12))
 ax1.step(building.loc[week].index, building.loc[week], where="post", color=LOAD_GRAY, lw=1.4,
          label=f"Building load  (peak {building.loc[week].max():.0f} kW)")
-for c in CTRLS:
+for c in PLOT:
     d = series[c].loc[week]
     ax1.step(d.index, d.imp, where="post", color=COLORS[c], lw=2,
              label=f"Grid import, {c}  (peak {d.imp.max():.0f} kW)")
@@ -249,7 +264,7 @@ ax1.set_ylabel("Power (kW)")
 ax1.set_ylim(40, 185)
 ax1.legend(loc="upper left", frameon=False, fontsize=9, labelcolor=INK, ncol=2)
 ax1.set_title(f"Power over time, week of {start:%d %b %Y}", loc="left", color=INK)
-for c in CTRLS:
+for c in PLOT:
     d = series[c].loc[week]
     ax2.step(d.index, d.soc, where="post", color=COLORS[c], lw=2, label=c)
 ax2.set_ylabel("Battery charge (kWh)")
@@ -260,10 +275,10 @@ fig.savefig("figures/week_profile.png", dpi=150, bbox_inches="tight")
 
 # Figure 2 + table: monthly peak import (what the peak charge is billed on)
 peaks = pd.DataFrame({"Building load": building.resample("MS").max(),
-                      **{c: series[c].imp.resample("MS").max() for c in CTRLS}})
+                      **{c: series[c].imp.resample("MS").max() for c in PLOT}})
 fig, ax = plt.subplots(figsize=(10, 3.8))
 x, wdt = np.arange(len(peaks)), 0.36
-for i, c in enumerate(CTRLS):
+for i, c in enumerate(PLOT):
     ax.bar(x + (i - 0.5) * (wdt + 0.03), peaks[c], wdt, color=COLORS[c], label=c)
 ax.scatter(x, peaks["Building load"], marker="_", s=420, color=INK, lw=2, zorder=3,
            label="Building load peak")
