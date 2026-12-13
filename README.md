@@ -151,7 +151,9 @@ was 124 kW, against 132 kW for the rule.
 
 ## Follow-up problem
 
-The DP plans only until midnight, while the peak charge is billed on the month's highest import; a coarse monthly DP that provides the terminal cost for the hourly DP is the next step.
+1. The DP plans only until midnight, while the peak charge is billed on the month's highest import; a coarse monthly DP that provides the terminal cost for the hourly DP is the next step.
+2. DP could run every 15 minutes instead of an hour.
+3. DP can make use of information of live meter since live meteres are available in many cases.
 
 ## How to run
 
