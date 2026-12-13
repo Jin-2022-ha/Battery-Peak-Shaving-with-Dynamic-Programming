@@ -1,59 +1,44 @@
 """
-Battery control for a real office building: rule-based vs stochastic DP with a Bayesian TOWT model,
-re-planned every hour with a forecast updated on the latest measurement.
-Data: Building Data Genome Project, 'Office_Shawnette' (UK), hourly meter data Dec 2014 - Nov 2015.
-Prices: real hourly Belgian EPEX day-ahead prices 2015 (epftoolbox benchmark, github.com/jeslago/epftoolbox).
-Usage: python3 battery_real_data.py 
+Tests the stochastic optimal control framework, solved by dynamic programming (backward induction),
+against an adaptive peak-shaving threshold rule, for a battery at a real office building.
+The building's electricity demand is uncertain and is modelled probabilistically (Bayesian TOWT
+regression, updated every hour); the day-ahead electricity prices are known in advance.
 
+Data: Building Data Genome Project, 'Office_Shawnette' (UK), hourly meter data Dec 2014 - Nov 2015.
+Prices: hourly Belgian EPEX day-ahead prices 2015 (epftoolbox benchmark, github.com/jeslago/epftoolbox).
+Usage: python3 battery_real_data.py <path to the-building-data-genome-project> <epftoolbox BE csv>
 """
 import sys
+import os
 import numpy as np
 import pandas as pd
 from scipy.stats import norm
 
 DATA, PRICES = sys.argv[1], sys.argv[2]
 
-# ---------------- 1. Tariff and battery (illustrative numbers) ----------------
-# A business electricity bill has several parts. We model four of them:
-#   (a) an energy charge per kWh, (b) a peak (capacity) charge per kW,
-#   (c) a penalty for exceeding the contracted connection capacity, (d) battery wear.
-
+# ---------------- 1. Tariff and battery ----------------
+# The building pays per kWh (day-ahead price + ADDER), per kW of the month's peak import, and an
+# overrun penalty for every kWh above its contracted capacity.
+# Battery wear: ~300 EUR/kWh pack over ~6000 full cycles -> 0.025 EUR per kWh charged or discharged.
 ADDER = 0.09
-# EUR/kWh added on top of the wholesale day-ahead price. A business does not pay the raw market
-# price: its supplier adds a margin, and there are energy taxes and per-kWh grid fees.
-# (VAT is left out: businesses can usually reclaim it.)
-
-PEAK_PRICE = 7.0 # EUR per kW of the month's highest import ("capacity tariff" / "kW max").
-
+PEAK_PRICE = 7.0
 CONTRACT, OVERRUN = 120, 1.0
-# CONTRACT: the connection capacity (kW) agreed with the grid operator ("contracted transport
-# capacity")
-
 WEAR = 0.025
-# Lithium-ion batteries rough estimate: pack ~300 EUR/kWh, ~6000 full cycles
-
-
 CAP, PMAX, STEP = 100, 50, 5
-# CAP:  energy capacity in kWh = how much the battery can store 
-# PMAX: power rating in kW = how fast it can charge or discharge, limited by the inverter.
-#       CAP/PMAX = 2 hours to go from empty to full.
-# STEP: discretisation in kWh / kW, needed for the DP grid (not a physical property).
-# Not modelled: round-trip losses (real batteries return ~85-95% of the energy put in).
 
-S = np.arange(0, CAP + 1, STEP)       # battery state of charge (kWh stored)
-U = np.arange(-PMAX, PMAX + 1, STEP)  # action: + charge, - discharge
-W = np.arange(0, 181, STEP)           # building load (kW)
-P = np.arange(0, 231, STEP)           # highest import so far this month (kW)
+S = np.arange(0, CAP + 1, STEP)
+U = np.arange(-PMAX, PMAX + 1, STEP)
+W = np.arange(0, 181, STEP)
+P = np.arange(0, 231, STEP)
 
 # ---------------- 2. Data ----------------
-# Hourly whole-building electricity use of a real UK office.
 load = pd.read_csv(f"{DATA}/data/processed/temp_open_utc_complete.csv", index_col=0,
                    parse_dates=True, usecols=["timestamp", "Office_Shawnette"]).iloc[:, 0]
 load = load.dropna().tz_convert("Europe/London").tz_localize(None)
 load = load[~load.index.duplicated()].asfreq("h").interpolate()
 
 w = pd.read_csv(f"{DATA}/data/external/weather/weather6.csv", usecols=["timestamp", "TemperatureC"])
-w = w[w.TemperatureC.between(-40, 50)]                                    # drop sensor errors
+w = w[w.TemperatureC.between(-30, 45)]                                    # drop sensor errors
 temp = w.set_index(pd.to_datetime(w.timestamp)).TemperatureC.resample("h").mean()
 temp = temp.reindex(load.index).interpolate().bfill().ffill()
 
@@ -64,12 +49,9 @@ df["date"], df["hour"] = df.index.normalize(), df.index.hour
 weekday = np.where(df.date.isin(HOLIDAYS), 6, df.index.dayofweek)        # holiday = Sunday
 df["how"] = weekday * 24 + df.hour                                        # hour of week 0..167
 
-# Day-ahead prices: in the EPEX day-ahead auction, buyers and sellers bid around noon for each
-# hour of the NEXT day; the clearing price per hour is published right after. So when we plan,
-# all of today's prices are already known (no forecast needed). Prices are high when demand is
-# high or wind/solar are low, and can even go negative when there is a surplus of renewables.
-# (Since 2025 the EU day-ahead market trades 15-minute products; in 2015 it was hourly.)
-da = pd.read_csv(PRICES, index_col=0, parse_dates=True)["Real price"]      # EUR/MWh (1 MWh = 1000 kWh)
+# Day-ahead prices: a different price for every hour, all published the day before,
+# so they are known (deterministic) over the whole planning horizon.
+da = pd.read_csv(PRICES, index_col=0, parse_dates=True)["Real price"]      # EUR/MWh
 da = da[~da.index.duplicated()].reindex(df.index)
 df["price"] = da.values / 1000 + ADDER                                     # EUR/kWh the building pays
 
@@ -123,7 +105,9 @@ s_next = np.clip(S[:, None] + U, 0, CAP)          # (S,U) next state of charge
 moved = s_next - S[:, None]                       # energy actually moved (+ in, - out)
 
 def solve_day(D, price, credit):
-    """Backward induction over the remaining hours (rows of D). Returns policy[hour, s, p]."""
+    """Backward induction over the remaining hours (rows of D), see "Dynamic programming
+    algorithm" in the README: J_T = G, then J_t(x) = min_u E[ g(x,u,W) + J_{t+1}(f(x,u,W)) ].
+    Returns the optimal policy[hour, s, p]."""
     # Terminal cost at midnight:
     #  - PEAK_PRICE * P: the monthly peak charge for the peak level reached.
     #  - credit * S: energy still in the battery is worth something tomorrow (it saves buying
@@ -139,7 +123,7 @@ def solve_day(D, price, credit):
         imp = np.maximum(0, w + moved[:, :, None])                              # grid import (S,U,W)
         cost = (price[t] * imp                                  # energy charge for this hour
                 + OVERRUN * np.maximum(0, imp - CONTRACT)       # penalty above contracted capacity
-                + (WEAR + CARBON) * np.abs(moved)[:, :, None])  # battery wear + embodied CO2
+                + WEAR * np.abs(moved)[:, :, None])             # battery wear
         # Peak charge: the month's peak can only go up. p_next = max(p, import now).
         peak = np.maximum(P[:, None, None, None], imp[None]) // STEP            # next peak (P,S,U,W)
         future = J[(s_next // STEP)[:, None, :, None], peak.swapaxes(0, 1)]       # (S,P,U,W)
@@ -147,23 +131,51 @@ def solve_day(D, price, credit):
         policy[t], J = Q.argmin(-1), Q.min(-1)
     return policy
 
-# ---------------- 5. Roll through the year, hour by hour, on the real load ----------------
+# ---------------- 5. Baseline: adaptive peak-shaving threshold rule ----------------
+MARGIN = 0.9                                      # plan with at most 90% of the battery energy
+
+def daily_threshold(fc):
+    """Lowest grid-import threshold the battery can hold for today's forecast fc (kW per hour):
+    (a) fc - threshold never exceeds the discharge power PMAX, and
+    (b) the energy above the threshold fits in the battery (with a safety margin)."""
+    for thr in np.arange(0, fc.max() + STEP, 1.0):
+        above = np.maximum(0, fc - thr)
+        if above.max() <= PMAX and above.sum() <= MARGIN * CAP:
+            return thr
+    return fc.max()
+
+def rule_action(load_now, s, p, thr_day, t, price):
+    """Hold the grid import at the threshold, using the live meter reading load_now.
+    Never shave below the month's peak so far (already paid for), never allow more than the
+    contracted capacity. Recharge when the load is below the threshold, without creating a new
+    peak, at night or when the price is below today's median."""
+    thr = min(max(thr_day, p), CONTRACT)
+    if load_now > thr:
+        u = -min(PMAX, load_now - thr, s)
+    elif t < 7 or price[t] <= np.median(price):
+        u = min(PMAX, thr - load_now, CAP - s)
+    else:
+        u = 0
+    return STEP * np.floor(u / STEP)
+
+# ---------------- 6. Roll through the year, hour by hour, on the real load ----------------
 TRAIN_DAYS = 56                                   # learn from the last 8 weeks: long enough for
                                                   # weekly patterns, short enough to follow seasons
-CTRLS = ["No battery", "Rule-based", "Stochastic DP (hourly)"]
+CTRLS = ["Threshold rule", "Stochastic DP"]
 days = [d for d in df.date.unique()[TRAIN_DAYS:]
         if (df.date == d).sum() == 24 and df.price[df.date == d].notna().all()]
 # The bill, split into its parts (all in EUR):
-bill = {c: dict(energy=0, peak=0, overrun=0, wear=0, carbon=0) for c in CTRLS}
+bill = {c: dict(energy=0, peak=0, overrun=0, wear=0) for c in CTRLS}
 state = {c: dict(s=50, p=0, month=None) for c in CTRLS}   # start half full (50 kWh), no peak yet
 last_err = 0.0                                    # latest observed forecast error (kW)
+log = {c: dict(time=[], load=[], imp=[], soc=[]) for c in CTRLS}   # hourly record, for the plots
 
 for d in days:
     day = df[df.date == d]
     y, price = day.y.values, day.price.values
     train = df[(df.date < d) & (df.date >= d - pd.Timedelta(days=TRAIN_DAYS))]
     mean, param_var, noise, phi = forecast(train, day)
-    thr = np.percentile(train.y, 90)              # rule: shave load above the 90th percentile
+    thr_day = daily_threshold(mean)               # rule: today's threshold from the forecast mean
 
     for c in CTRLS:
         st = state[c]
@@ -175,13 +187,8 @@ for d in days:
         for c in CTRLS:
             st, b = state[c], bill[c]
             s, p = st["s"], st["p"]
-            if c == "No battery":
-                u = 0
-            elif c == "Rule-based":
-                # Classic peak-shaving rule used in practice: discharge when the (forecast) load is
-                # above a threshold, recharge at night when load and prices are usually low.
-                u = (-min(PMAX, STEP * round((mean[t] - thr) / STEP)) if mean[t] > thr
-                     else PMAX if t < 7 else 0)
+            if c == "Threshold rule":                # reacts to the live meter (actual load this hour)
+                u = rule_action(y[t], s, p, thr_day, t, price)
             else:                                 # update the forecast with what we just saw, re-solve
                 m, sd = update(mean, param_var, noise, phi, t, last_err)
                 u = U[solve_day(to_bins(m, sd), price[t:], price.min())[0, s // STEP, int(p) // STEP]]
@@ -190,19 +197,84 @@ for d in days:
             b["energy"] += price[t] * imp
             b["overrun"] += OVERRUN * max(0, imp - CONTRACT)
             b["wear"] += WEAR * abs(s2 - s)
-            b["carbon"] += CARBON * abs(s2 - s)
             st["s"], st["p"] = s2, max(p, imp)    # monthly peak can only rise
+            for key, val in [("time", day.index[t]), ("load", y[t]), ("imp", imp), ("soc", s2)]:
+                log[c][key].append(val)
         last_err = y[t] - mean[t]                 # meter reading now; used from the next hour on
 
 for c in CTRLS:
     bill[c]["peak"] += PEAK_PRICE * state[c]["p"]  # bill the last month's peak
 
-# ---------------- 6. Report ----------------
+# ---------------- 7. Report ----------------
 print(f"{len(days)} days, {days[0].date()} to {days[-1].date()}; error persistence phi ~ {phi:.2f}\n")
-print(f"{'EUR':<24}{'energy':>9}{'peak':>8}{'overrun':>9}{'wear':>7}{'carbon':>8}{'total':>9}"
-      f"{'saving':>8}{'peak share':>12}")
-base = sum(bill["No battery"].values())
+print(f"{'EUR':<16}{'energy':>9}{'peak':>8}{'overrun':>9}{'wear':>7}{'total':>9}{'peak share':>12}")
 for c, b in bill.items():
     tot = sum(b.values())
-    print(f"{c:<24}{b['energy']:9.0f}{b['peak']:8.0f}{b['overrun']:9.0f}{b['wear']:7.0f}"
-          f"{b['carbon']:8.1f}{tot:9.0f}{base - tot:8.0f}{b['peak'] / tot:11.1%}")
+    print(f"{c:<16}{b['energy']:9.0f}{b['peak']:8.0f}{b['overrun']:9.0f}{b['wear']:7.0f}"
+          f"{tot:9.0f}{b['peak'] / tot:11.1%}")
+diff = sum(bill["Threshold rule"].values()) - sum(bill["Stochastic DP"].values())
+print(f"\nThreshold rule minus Stochastic DP: EUR {diff:.0f}")
+
+# ---------------- 8. Plots (saved to figures/) ----------------
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+os.makedirs("figures", exist_ok=True)
+COLORS = {"Threshold rule": "#f47230", "Stochastic DP": "#257de0"}
+LOAD_GRAY, INK, INK2, GRID = "#9c9c9c", "#1f1f1f", "#6b6b6b", "#e7e7e7"
+plt.rcParams.update({"font.size": 10, "axes.edgecolor": GRID, "axes.labelcolor": INK2,
+                     "xtick.color": INK2, "ytick.color": INK2, "axes.spines.top": False,
+                     "axes.spines.right": False, "axes.grid": True, "grid.color": GRID,
+                     "grid.linewidth": 0.6})
+series = {c: pd.DataFrame(log[c]).set_index("time") for c in CTRLS}
+building = series["Stochastic DP"].load
+
+# Figure 1: power over time in the week with the highest building load
+t_max = building.idxmax()
+start = t_max.normalize() - pd.Timedelta(days=t_max.dayofweek)          # Monday of that week
+week = slice(start, start + pd.Timedelta(days=7) - pd.Timedelta(hours=1))
+fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(10, 6.2), sharex=True,
+                               gridspec_kw=dict(height_ratios=[3, 2], hspace=0.12))
+ax1.step(building.loc[week].index, building.loc[week], where="post", color=LOAD_GRAY, lw=1.4,
+         label=f"Building load  (peak {building.loc[week].max():.0f} kW)")
+for c in CTRLS:
+    d = series[c].loc[week]
+    ax1.step(d.index, d.imp, where="post", color=COLORS[c], lw=2,
+             label=f"Grid import, {c}  (peak {d.imp.max():.0f} kW)")
+ax1.axhline(CONTRACT, color=INK2, lw=1, ls="--")
+ax1.text(start + pd.Timedelta(days=5, hours=2), CONTRACT + 2, f"contracted capacity {CONTRACT} kW",
+         color=INK2, fontsize=9, va="bottom")
+ax1.set_ylabel("Power (kW)")
+ax1.set_ylim(40, 185)
+ax1.legend(loc="upper left", frameon=False, fontsize=9, labelcolor=INK, ncol=2)
+ax1.set_title(f"Power over time, week of {start:%d %b %Y}", loc="left", color=INK)
+for c in CTRLS:
+    d = series[c].loc[week]
+    ax2.step(d.index, d.soc, where="post", color=COLORS[c], lw=2, label=c)
+ax2.set_ylabel("Battery charge (kWh)")
+ax2.set_ylim(-5, CAP + 5)
+ax2.legend(loc="center right", frameon=False, fontsize=9, labelcolor=INK, ncol=2)
+ax2.xaxis.set_major_formatter(matplotlib.dates.DateFormatter("%a %d"))
+fig.savefig("figures/week_profile.png", dpi=150, bbox_inches="tight")
+
+# Figure 2 + table: monthly peak import (what the peak charge is billed on)
+peaks = pd.DataFrame({"Building load": building.resample("MS").max(),
+                      **{c: series[c].imp.resample("MS").max() for c in CTRLS}})
+fig, ax = plt.subplots(figsize=(10, 3.8))
+x, wdt = np.arange(len(peaks)), 0.36
+for i, c in enumerate(CTRLS):
+    ax.bar(x + (i - 0.5) * (wdt + 0.03), peaks[c], wdt, color=COLORS[c], label=c)
+ax.scatter(x, peaks["Building load"], marker="_", s=420, color=INK, lw=2, zorder=3,
+           label="Building load peak")
+ax.set_xticks(x, [f"{m:%b}" for m in peaks.index])
+ax.set_ylabel("Monthly peak import (kW)")
+ax.set_title(f"Monthly peak import (billed at EUR {PEAK_PRICE:.0f} per kW)", loc="left", color=INK)
+ax.legend(frameon=False, fontsize=9, ncol=3, loc="upper center", bbox_to_anchor=(0.5, -0.1),
+          labelcolor=INK)
+ax.grid(axis="x", visible=False)
+fig.savefig("figures/monthly_peaks.png", dpi=150, bbox_inches="tight")
+peaks.index = peaks.index.strftime("%b %Y")
+peaks.round(0).astype(int).to_csv("figures/monthly_peaks.csv")
+print("\nMonthly peak import (kW):\n" + peaks.round(0).astype(int).to_string())
+print("\nPlots saved to figures/week_profile.png and figures/monthly_peaks.png")
